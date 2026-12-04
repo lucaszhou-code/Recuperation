@@ -11,8 +11,9 @@ service cloud.firestore {
         && request.auth.token.email_verified == true;
     }
     function validTeacher(d) {
-      return d.keys().hasOnly(['active','name','email','createdBy','createdAt'])
-        && d.keys().hasAll(['active']) && d.active is bool;
+      return d.keys().hasOnly(['active','name','email','createdBy','createdAt','subjects'])
+        && d.keys().hasAll(['active']) && d.active is bool
+        && d.get('subjects', []) is list;
     }
     function owner(uid) {
       return signedIn() && request.auth.uid == uid;
@@ -21,20 +22,25 @@ service cloud.firestore {
       return owner(uid)
         && get(/databases/$(database)/documents/teachers/$(uid)).data.active == true;
     }
-    function validReport(d, uid) {
-      return d.keys().hasAll(['name','className','subject','status','grade','absences','total','owner_id','revision'])
-        && d.keys().hasOnly(['name','className','subject','status','grade','absences','total','owner_id','revision'])
+    function validRegistration(d, uid) {
+      let fields = ['studentId','name','className','subject','status','firstMeeting',
+                    'secondMeeting','examDate','owner_id','revision'];
+      return d.keys().hasAll(fields) && d.keys().hasOnly(fields)
         && d.owner_id == uid
+        && d.studentId is string && d.studentId.size() > 0 && d.studentId.size() <= 128
         && d.name is string && d.name.size() > 0 && d.name.size() <= 100
         && d.className is string && d.className.size() > 0 && d.className.size() <= 30
         && d.subject is string && d.subject.size() > 0 && d.subject.size() <= 80
-        && d.status is int && d.status >= 0 && d.status <= 3
+        && d.status is int && d.status == 0
         && d.revision is int && d.revision >= 0
-        && ((d.status < 2 && d.grade is number && d.grade >= 0 && d.grade <= 100
-              && d.absences == null && d.total == null)
-          || (d.status >= 2 && d.grade == null
-              && d.total is int && d.total >= 1 && d.total <= 10000
-              && d.absences is int && d.absences >= 0 && d.absences <= d.total));
+        && d.firstMeeting is timestamp && d.secondMeeting is timestamp && d.examDate is timestamp
+        && d.firstMeeting >= timestamp.date(2026, 1, 1)
+        && d.firstMeeting <= d.secondMeeting && d.secondMeeting <= d.examDate
+        && d.examDate < timestamp.date(2028, 1, 1);
+    }
+    function teaches(uid, subject) {
+      let courses = get(/databases/$(database)/documents/teachers/$(uid)).data.get('subjects', []);
+      return courses.size() == 0 || subject in courses;
     }
     match /teachers/{uid} {
       allow get: if owner(uid) || admin();
@@ -43,9 +49,12 @@ service cloud.firestore {
       allow delete: if false;
       match /reports/{reportId} {
         allow read: if approved(uid);
-        allow create: if approved(uid) && validReport(request.resource.data, uid)
+        allow create: if approved(uid) && validRegistration(request.resource.data, uid)
+          && teaches(uid, request.resource.data.subject)
           && request.resource.data.revision == 0;
-        allow update: if approved(uid) && validReport(request.resource.data, uid)
+        allow update: if approved(uid) && validRegistration(request.resource.data, uid)
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['firstMeeting','secondMeeting','examDate','revision'])
           && request.resource.data.revision == resource.data.revision + 1;
         allow delete: if approved(uid);
       }
